@@ -1,0 +1,265 @@
+import React, { useState, useEffect } from 'react';
+import { Package, Plus, Trash2, RefreshCw, Database, CheckCircle, AlertCircle } from 'lucide-react';
+
+export default function InventoryDashboard() {
+  const [items, setItems] = useState([]);
+  const [newItem, setNewItem] = useState({ name: '', quantity: '', price: '', category: '' });
+  const [syncStatus, setSyncStatus] = useState('idle');
+  const [lastSync, setLastSync] = useState(null);
+  const [dbStatus, setDbStatus] = useState('connected');
+
+  // Load items from storage on mount
+  useEffect(() => {
+    loadItems();
+  }, []);
+
+  const loadItems = () => {
+    const stored = localStorage.getItem('inventory_items');
+    if (stored) {
+      setItems(JSON.parse(stored));
+    }
+    setDbStatus('connected');
+  };
+
+  const saveItems = (updatedItems) => {
+    localStorage.setItem('inventory_items', JSON.stringify(updatedItems));
+    setItems(updatedItems);
+  };
+
+  const addItem = () => {
+    if (!newItem.name || !newItem.quantity) return;
+    
+    const item = {
+      id: Date.now(),
+      name: newItem.name,
+      quantity: parseInt(newItem.quantity),
+      price: parseFloat(newItem.price) || 0,
+      category: newItem.category || 'General',
+      lastUpdated: new Date().toISOString()
+    };
+    
+    const updatedItems = [...items, item];
+    saveItems(updatedItems);
+    setNewItem({ name: '', quantity: '', price: '', category: '' });
+  };
+
+  const deleteItem = (id) => {
+    const updatedItems = items.filter(item => item.id !== id);
+    saveItems(updatedItems);
+  };
+
+  const updateQuantity = (id, change) => {
+    const updatedItems = items.map(item => {
+      if (item.id === id) {
+        return {
+          ...item,
+          quantity: Math.max(0, item.quantity + change),
+          lastUpdated: new Date().toISOString()
+        };
+      }
+      return item;
+    });
+    saveItems(updatedItems);
+  };
+
+  const syncToAPI = async () => {
+    setSyncStatus('syncing');
+    
+    // Simulate API call
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    
+    // Simulate successful sync
+    setSyncStatus('success');
+    setLastSync(new Date());
+    
+    setTimeout(() => setSyncStatus('idle'), 3000);
+  };
+
+  const totalValue = items.reduce((sum, item) => sum + (item.quantity * item.price), 0);
+  const totalItems = items.reduce((sum, item) => sum + item.quantity, 0);
+  const lowStock = items.filter(item => item.quantity < 10).length;
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-white p-8">
+      <div className="max-w-7xl mx-auto">
+        {/* Header */}
+        <div className="flex items-center justify-between mb-8">
+          <div className="flex items-center gap-3">
+            <Package className="w-10 h-10 text-blue-400" />
+            <h1 className="text-4xl font-bold">Inventory Manager</h1>
+          </div>
+          <div className="flex items-center gap-4">
+            <div className="flex items-center gap-2 px-4 py-2 bg-slate-700 rounded-lg">
+              <Database className="w-4 h-4 text-green-400" />
+              <span className="text-sm">DB: {dbStatus}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Stats Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
+          <div className="bg-slate-800 rounded-xl p-6 border border-slate-700">
+            <div className="text-slate-400 text-sm mb-2">Total Items</div>
+            <div className="text-3xl font-bold">{totalItems}</div>
+          </div>
+          <div className="bg-slate-800 rounded-xl p-6 border border-slate-700">
+            <div className="text-slate-400 text-sm mb-2">Products</div>
+            <div className="text-3xl font-bold">{items.length}</div>
+          </div>
+          <div className="bg-slate-800 rounded-xl p-6 border border-slate-700">
+            <div className="text-slate-400 text-sm mb-2">Low Stock</div>
+            <div className="text-3xl font-bold text-orange-400">{lowStock}</div>
+          </div>
+          <div className="bg-slate-800 rounded-xl p-6 border border-slate-700">
+            <div className="text-slate-400 text-sm mb-2">Total Value</div>
+            <div className="text-3xl font-bold text-green-400">${totalValue.toFixed(2)}</div>
+          </div>
+        </div>
+
+        {/* Add Item Form */}
+        <div className="bg-slate-800 rounded-xl p-6 mb-8 border border-slate-700">
+          <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
+            <Plus className="w-5 h-5" />
+            Add New Item
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+            <input
+              type="text"
+              placeholder="Item Name"
+              value={newItem.name}
+              onChange={(e) => setNewItem({...newItem, name: e.target.value})}
+              className="px-4 py-2 bg-slate-700 border border-slate-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <input
+              type="number"
+              placeholder="Quantity"
+              value={newItem.quantity}
+              onChange={(e) => setNewItem({...newItem, quantity: e.target.value})}
+              className="px-4 py-2 bg-slate-700 border border-slate-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <input
+              type="number"
+              step="0.01"
+              placeholder="Price"
+              value={newItem.price}
+              onChange={(e) => setNewItem({...newItem, price: e.target.value})}
+              className="px-4 py-2 bg-slate-700 border border-slate-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <input
+              type="text"
+              placeholder="Category"
+              value={newItem.category}
+              onChange={(e) => setNewItem({...newItem, category: e.target.value})}
+              className="px-4 py-2 bg-slate-700 border border-slate-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <button
+              onClick={addItem}
+              className="px-6 py-2 bg-blue-600 hover:bg-blue-700 rounded-lg font-semibold transition-colors"
+            >
+              Add Item
+            </button>
+          </div>
+        </div>
+
+        {/* Sync Section */}
+        <div className="bg-slate-800 rounded-xl p-6 mb-8 border border-slate-700">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-xl font-semibold mb-2">API Sync Status</h2>
+              <p className="text-slate-400 text-sm">
+                {lastSync ? `Last synced: ${lastSync.toLocaleString()}` : 'Never synced'}
+              </p>
+            </div>
+            <button
+              onClick={syncToAPI}
+              disabled={syncStatus === 'syncing'}
+              className={`flex items-center gap-2 px-6 py-3 rounded-lg font-semibold transition-all ${
+                syncStatus === 'syncing' 
+                  ? 'bg-slate-600 cursor-not-allowed' 
+                  : syncStatus === 'success'
+                  ? 'bg-green-600'
+                  : 'bg-purple-600 hover:bg-purple-700'
+              }`}
+            >
+              {syncStatus === 'syncing' && <RefreshCw className="w-5 h-5 animate-spin" />}
+              {syncStatus === 'success' && <CheckCircle className="w-5 h-5" />}
+              {syncStatus === 'idle' && <RefreshCw className="w-5 h-5" />}
+              {syncStatus === 'syncing' ? 'Syncing...' : syncStatus === 'success' ? 'Synced!' : 'Sync to Partner API'}
+            </button>
+          </div>
+        </div>
+
+        {/* Items Table */}
+        <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead className="bg-slate-700">
+                <tr>
+                  <th className="px-6 py-4 text-left text-sm font-semibold">Item Name</th>
+                  <th className="px-6 py-4 text-left text-sm font-semibold">Category</th>
+                  <th className="px-6 py-4 text-left text-sm font-semibold">Quantity</th>
+                  <th className="px-6 py-4 text-left text-sm font-semibold">Price</th>
+                  <th className="px-6 py-4 text-left text-sm font-semibold">Total Value</th>
+                  <th className="px-6 py-4 text-left text-sm font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-700">
+                {items.length === 0 ? (
+                  <tr>
+                    <td colSpan="6" className="px-6 py-12 text-center text-slate-400">
+                      No items in inventory. Add your first item above!
+                    </td>
+                  </tr>
+                ) : (
+                  items.map((item) => (
+                    <tr key={item.id} className="hover:bg-slate-750">
+                      <td className="px-6 py-4">
+                        <div className="font-medium">{item.name}</div>
+                      </td>
+                      <td className="px-6 py-4">
+                        <span className="px-3 py-1 bg-slate-700 rounded-full text-sm">
+                          {item.category}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4">
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => updateQuantity(item.id, -1)}
+                            className="w-8 h-8 bg-slate-700 hover:bg-slate-600 rounded flex items-center justify-center"
+                          >
+                            -
+                          </button>
+                          <span className={`font-semibold ${item.quantity < 10 ? 'text-orange-400' : ''}`}>
+                            {item.quantity}
+                          </span>
+                          <button
+                            onClick={() => updateQuantity(item.id, 1)}
+                            className="w-8 h-8 bg-slate-700 hover:bg-slate-600 rounded flex items-center justify-center"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </td>
+                      <td className="px-6 py-4">${item.price.toFixed(2)}</td>
+                      <td className="px-6 py-4 font-semibold text-green-400">
+                        ${(item.quantity * item.price).toFixed(2)}
+                      </td>
+                      <td className="px-6 py-4">
+                        <button
+                          onClick={() => deleteItem(item.id)}
+                          className="p-2 text-red-400 hover:bg-red-900/20 rounded-lg transition-colors"
+                        >
+                          <Trash2 className="w-5 h-5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

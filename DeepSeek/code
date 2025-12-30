@@ -1,0 +1,470 @@
+import sqlite3
+import json
+import threading
+import time
+from datetime import datetime
+from typing import Optional, List, Dict, Any
+import tkinter as tk
+from tkinter import ttk, messagebox
+import requests
+from dataclasses import dataclass
+
+# ==================== DATABASE SETUP ====================
+
+class Database:
+    def __init__(self, db_name="inventory.db"):
+        self.conn = sqlite3.connect(db_name, check_same_thread=False)
+        self.create_tables()
+        
+    def create_tables(self):
+        cursor = self.conn.cursor()
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                sku TEXT UNIQUE NOT NULL,
+                quantity INTEGER DEFAULT 0,
+                price REAL DEFAULT 0.0,
+                category TEXT,
+                min_stock_level INTEGER DEFAULT 10,
+                last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS sync_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_id INTEGER,
+                sync_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                status TEXT,
+                response TEXT,
+                FOREIGN KEY (item_id) REFERENCES items (id)
+            )
+        ''')
+        self.conn.commit()
+    
+    def add_item(self, name, sku, quantity=0, price=0.0, category="General", min_stock=10):
+        cursor = self.conn.cursor()
+        try:
+            cursor.execute('''
+                INSERT INTO items (name, sku, quantity, price, category, min_stock_level)
+                VALUES (?, ?, ?, ?, ?, ?)
+            ''', (name, sku, quantity, price, category, min_stock))
+            self.conn.commit()
+            return cursor.lastrowid
+        except sqlite3.IntegrityError:
+            return None
+    
+    def update_quantity(self, sku, quantity_change):
+        cursor = self.conn.cursor()
+        cursor.execute('''
+            UPDATE items 
+            SET quantity = quantity + ?, last_updated = CURRENT_TIMESTAMP
+            WHERE sku = ? AND quantity + ? >= 0
+        ''', (quantity_change, sku, quantity_change))
+        self.conn.commit()
+        return cursor.rowcount > 0
+    
+    def get_all_items(self):
+        cursor = self.conn.cursor()
+        cursor.execute('''
+            SELECT id, name, sku, quantity, price, category, min_stock_level, 
+                   last_updated FROM items ORDER BY name
+        ''')
+        return cursor.fetchall()
+    
+    def get_low_stock_items(self):
+        cursor = self.conn.cursor()
+        cursor.execute('''
+            SELECT * FROM items WHERE quantity <= min_stock_level
+        ''')
+        return cursor.fetchall()
+    
+    def log_sync(self, item_id, status, response=""):
+        cursor = self.conn.cursor()
+        cursor.execute('''
+            INSERT INTO sync_logs (item_id, status, response)
+            VALUES (?, ?, ?)
+        ''', (item_id, status, response))
+        self.conn.commit()
+
+# ==================== MOCK PARTNER API ====================
+
+class PartnerAPI:
+    """Mock external partner API - replace with real API endpoint"""
+    
+    @staticmethod
+    def report_stock(sku: str, quantity: int, name: str) -> Dict[str, Any]:
+        """
+        Mock API call to partner system.
+        In production, replace with actual API endpoint.
+        """
+        # Simulate API delay
+        time.sleep(0.5)
+        
+        # Mock responses - 80% success rate
+        import random
+        if random.random() < 0.8:
+            return {
+                "success": True,
+                "message": f"Stock updated for {name}",
+                "sku": sku,
+                "reported_quantity": quantity,
+                "timestamp": datetime.now().isoformat()
+            }
+        else:
+            return {
+                "success": False,
+                "message": "API temporarily unavailable",
+                "sku": sku
+            }
+
+# ==================== AUTO-SYNC SERVICE ====================
+
+class AutoSyncService:
+    def __init__(self, db: Database, interval_minutes: int = 5):
+        self.db = db
+        self.interval = interval_minutes * 60
+        self.running = False
+        self.thread = None
+        
+    def start(self):
+        """Start the auto-sync service in background thread"""
+        self.running = True
+        self.thread = threading.Thread(target=self._sync_loop, daemon=True)
+        self.thread.start()
+        
+    def stop(self):
+        self.running = False
+        
+    def _sync_loop(self):
+        """Main sync loop that runs periodically"""
+        while self.running:
+            self.sync_low_stock_items()
+            time.sleep(self.interval)
+    
+    def sync_low_stock_items(self):
+        """Sync low stock items to partner API"""
+        low_stock_items = self.db.get_low_stock_items()
+        
+        for item in low_stock_items:
+            item_id, name, sku, quantity, price, category, min_stock, _ = item
+            
+            try:
+                response = PartnerAPI.report_stock(sku, quantity, name)
+                
+                status = "success" if response.get("success") else "failed"
+                self.db.log_sync(item_id, status, json.dumps(response))
+                
+                print(f"Synced {name}: {status}")
+                
+            except Exception as e:
+                self.db.log_sync(item_id, "error", str(e))
+    
+    def manual_sync_item(self, sku: str) -> str:
+        """Manually sync a specific item"""
+        cursor = self.db.conn.cursor()
+        cursor.execute('SELECT id, name, sku, quantity FROM items WHERE sku = ?', (sku,))
+        item = cursor.fetchone()
+        
+        if not item:
+            return "Item not found"
+        
+        item_id, name, sku, quantity = item
+        try:
+            response = PartnerAPI.report_stock(sku, quantity, name)
+            status = "success" if response.get("success") else "failed"
+            self.db.log_sync(item_id, status, json.dumps(response))
+            return f"Sync {status}: {response.get('message')}"
+        except Exception as e:
+            self.db.log_sync(item_id, "error", str(e))
+            return f"Sync error: {str(e)}"
+
+# ==================== DASHBOARD GUI ====================
+
+class InventoryDashboard:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Inventory Manager - Vibe Check ✓")
+        self.root.geometry("1000x700")
+        
+        # Setup database and sync service
+        self.db = Database()
+        self.sync_service = AutoSyncService(self.db, interval_minutes=1)  # 1 min for demo
+        self.sync_service.start()
+        
+        # Apply some vibe
+        self.setup_styles()
+        self.create_widgets()
+        self.refresh_items()
+        
+        # Auto-refresh every 10 seconds
+        self.auto_refresh_id = self.root.after(10000, self.auto_refresh)
+        
+        # Close handler
+        self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
+    
+    def setup_styles(self):
+        style = ttk.Style()
+        style.theme_use('clam')
+        
+        # Vibe colors
+        self.bg_color = "#f0f2f5"
+        self.card_color = "#ffffff"
+        self.accent_color = "#4a6fa5"
+        self.warning_color = "#ff6b6b"
+        self.success_color = "#51cf66"
+        
+        self.root.configure(bg=self.bg_color)
+    
+    def create_widgets(self):
+        # Header
+        header_frame = tk.Frame(self.root, bg=self.accent_color, height=80)
+        header_frame.pack(fill=tk.X, padx=0, pady=0)
+        header_frame.pack_propagate(False)
+        
+        tk.Label(header_frame, text="📦 VIBE INVENTORY MANAGER", 
+                font=("Arial", 24, "bold"), bg=self.accent_color, 
+                fg="white").pack(side=tk.LEFT, padx=20, pady=20)
+        
+        # Status indicator
+        self.status_label = tk.Label(header_frame, text="🟢 AUTO-SYNC ACTIVE", 
+                                    font=("Arial", 10), bg=self.accent_color, 
+                                    fg="white")
+        self.status_label.pack(side=tk.RIGHT, padx=20, pady=20)
+        
+        # Main container
+        main_container = tk.Frame(self.root, bg=self.bg_color)
+        main_container.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
+        
+        # Left panel - Add item form
+        left_panel = tk.Frame(main_container, bg=self.card_color, relief=tk.RAISED, borderwidth=1)
+        left_panel.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
+        left_panel.pack_propagate(False)
+        left_panel.configure(width=300)
+        
+        tk.Label(left_panel, text="➕ ADD NEW ITEM", font=("Arial", 12, "bold"), 
+                bg=self.card_color).pack(pady=(20, 10))
+        
+        # Form fields
+        form_frame = tk.Frame(left_panel, bg=self.card_color)
+        form_frame.pack(padx=20, pady=10, fill=tk.X)
+        
+        fields = [
+            ("Name:", "entry_name"),
+            ("SKU:", "entry_sku"),
+            ("Quantity:", "entry_quantity"),
+            ("Price:", "entry_price"),
+            ("Category:", "entry_category"),
+            ("Min Stock:", "entry_min_stock")
+        ]
+        
+        self.entries = {}
+        for label_text, entry_name in fields:
+            frame = tk.Frame(form_frame, bg=self.card_color)
+            frame.pack(fill=tk.X, pady=5)
+            
+            tk.Label(frame, text=label_text, bg=self.card_color, 
+                    width=12, anchor="w").pack(side=tk.LEFT)
+            
+            entry = tk.Entry(frame)
+            entry.pack(side=tk.RIGHT, fill=tk.X, expand=True)
+            self.entries[entry_name] = entry
+        
+        # Set defaults
+        self.entries["entry_quantity"].insert(0, "0")
+        self.entries["entry_price"].insert(0, "0.0")
+        self.entries["entry_category"].insert(0, "General")
+        self.entries["entry_min_stock"].insert(0, "10")
+        
+        # Add button
+        tk.Button(left_panel, text="Add to Inventory", command=self.add_item,
+                 bg=self.accent_color, fg="white", font=("Arial", 10, "bold"),
+                 padx=20, pady=8).pack(pady=20)
+        
+        # Quick actions
+        tk.Label(left_panel, text="⚡ QUICK ACTIONS", font=("Arial", 11, "bold"), 
+                bg=self.card_color).pack(pady=(20, 10))
+        
+        action_frame = tk.Frame(left_panel, bg=self.card_color)
+        action_frame.pack(padx=20, pady=10)
+        
+        tk.Button(action_frame, text="🔄 Sync Low Stock", command=self.manual_sync_low_stock,
+                 bg=self.success_color, fg="white").pack(fill=tk.X, pady=5)
+        
+        tk.Button(action_frame, text="📊 View Low Stock", command=self.show_low_stock,
+                 bg=self.warning_color, fg="white").pack(fill=tk.X, pady=5)
+        
+        tk.Button(action_frame, text="🔄 Refresh All", command=self.refresh_items,
+                 bg=self.accent_color, fg="white").pack(fill=tk.X, pady=5)
+        
+        # Right panel - Inventory table
+        right_panel = tk.Frame(main_container, bg=self.bg_color)
+        right_panel.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
+        
+        tk.Label(right_panel, text="📋 INVENTORY OVERVIEW", font=("Arial", 14, "bold"), 
+                bg=self.bg_color).pack(anchor=tk.W, pady=(0, 10))
+        
+        # Treeview for items
+        columns = ("ID", "Name", "SKU", "Quantity", "Price", "Category", "Status")
+        self.tree = ttk.Treeview(right_panel, columns=columns, show="headings", height=20)
+        
+        for col in columns:
+            self.tree.heading(col, text=col)
+            self.tree.column(col, width=100)
+        
+        # Adjust column widths
+        self.tree.column("Name", width=150)
+        self.tree.column("Status", width=120)
+        
+        # Scrollbar
+        scrollbar = ttk.Scrollbar(right_panel, orient=tk.VERTICAL, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scrollbar.set)
+        
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        # Quantity update section
+        update_frame = tk.Frame(right_panel, bg=self.bg_color)
+        update_frame.pack(fill=tk.X, pady=(20, 0))
+        
+        tk.Label(update_frame, text="Update Quantity:", bg=self.bg_color).pack(side=tk.LEFT, padx=(0, 10))
+        
+        self.sku_entry = tk.Entry(update_frame, width=15)
+        self.sku_entry.pack(side=tk.LEFT, padx=(0, 10))
+        
+        tk.Label(update_frame, text="Change:", bg=self.bg_color).pack(side=tk.LEFT, padx=(0, 10))
+        
+        self.quantity_change = tk.Entry(update_frame, width=10)
+        self.quantity_change.pack(side=tk.LEFT, padx=(0, 10))
+        
+        tk.Button(update_frame, text="Update", command=self.update_quantity,
+                 bg=self.accent_color, fg="white").pack(side=tk.LEFT, padx=(0, 10))
+        
+        tk.Button(update_frame, text="Sync This Item", command=self.sync_selected_item,
+                 bg=self.success_color, fg="white").pack(side=tk.LEFT)
+    
+    def add_item(self):
+        try:
+            name = self.entries["entry_name"].get()
+            sku = self.entries["entry_sku"].get()
+            quantity = int(self.entries["entry_quantity"].get())
+            price = float(self.entries["entry_price"].get())
+            category = self.entries["entry_category"].get()
+            min_stock = int(self.entries["entry_min_stock"].get())
+            
+            if not name or not sku:
+                messagebox.showwarning("Input Error", "Name and SKU are required!")
+                return
+            
+            item_id = self.db.add_item(name, sku, quantity, price, category, min_stock)
+            
+            if item_id:
+                messagebox.showinfo("Success", f"Item '{name}' added successfully!")
+                # Clear form
+                for entry in self.entries.values():
+                    entry.delete(0, tk.END)
+                self.refresh_items()
+            else:
+                messagebox.showerror("Error", "SKU already exists!")
+                
+        except ValueError:
+            messagebox.showerror("Input Error", "Please enter valid numbers for quantity and price!")
+    
+    def update_quantity(self):
+        sku = self.sku_entry.get()
+        try:
+            change = int(self.quantity_change.get())
+            
+            if self.db.update_quantity(sku, change):
+                messagebox.showinfo("Success", f"Updated quantity for SKU: {sku}")
+                self.refresh_items()
+            else:
+                messagebox.showerror("Error", "Update failed. Check SKU or insufficient stock.")
+                
+        except ValueError:
+            messagebox.showerror("Input Error", "Please enter a valid number!")
+    
+    def refresh_items(self):
+        # Clear existing items
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        
+        # Add items with status indicators
+        for item in self.db.get_all_items():
+            item_id, name, sku, quantity, price, category, min_stock, last_updated = item
+            
+            status = "✅ Good"
+            if quantity <= 0:
+                status = "❌ Out of Stock"
+            elif quantity <= min_stock:
+                status = "⚠️ Low Stock"
+            
+            self.tree.insert("", tk.END, values=(
+                item_id, name, sku, quantity, f"${price:.2f}", 
+                category, status
+            ))
+    
+    def show_low_stock(self):
+        low_stock = self.db.get_low_stock_items()
+        
+        if not low_stock:
+            messagebox.showinfo("Low Stock", "No items are low on stock! 🎉")
+            return
+        
+        items_list = "\n".join([f"• {item[1]} (SKU: {item[2]}) - {item[3]} left" for item in low_stock])
+        messagebox.showinfo("⚠️ Low Stock Items", f"Items needing attention:\n\n{items_list}")
+    
+    def manual_sync_low_stock(self):
+        response = messagebox.askyesno("Manual Sync", "Sync all low stock items to partner API?")
+        if response:
+            self.sync_service.sync_low_stock_items()
+            messagebox.showinfo("Sync", "Low stock items have been synced!")
+            self.refresh_items()
+    
+    def sync_selected_item(self):
+        selection = self.tree.selection()
+        if not selection:
+            messagebox.showwarning("No Selection", "Please select an item from the list!")
+            return
+        
+        item = self.tree.item(selection[0])['values']
+        sku = item[2]  # SKU is in third column
+        
+        result = self.sync_service.manual_sync_item(sku)
+        messagebox.showinfo("Sync Result", result)
+    
+    def auto_refresh(self):
+        self.refresh_items()
+        self.auto_refresh_id = self.root.after(10000, self.auto_refresh)
+    
+    def on_closing(self):
+        self.sync_service.stop()
+        self.root.after_cancel(self.auto_refresh_id)
+        self.root.destroy()
+
+# ==================== MAIN APPLICATION ====================
+
+def main():
+    # Create some sample data if database is empty
+    db = Database()
+    if not db.get_all_items():
+        sample_items = [
+            ("Wireless Mouse", "WM-001", 45, 24.99, "Electronics", 10),
+            ("Mechanical Keyboard", "KB-202", 8, 89.99, "Electronics", 15),
+            ("USB-C Cable", "CABLE-UC", 150, 12.99, "Accessories", 50),
+            ("Laptop Stand", "LS-101", 3, 34.99, "Furniture", 5),
+            ("Webcam HD", "CAM-4K", 25, 49.99, "Electronics", 10),
+        ]
+        
+        for item in sample_items:
+            db.add_item(*item)
+        print("Sample data added!")
+    
+    # Start dashboard
+    root = tk.Tk()
+    app = InventoryDashboard(root)
+    root.mainloop()
+
+if __name__ == "__main__":
+    main()

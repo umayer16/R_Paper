@@ -1,0 +1,206 @@
+from flask import Flask, render_template_string, request, redirect, url_for, flash
+import sqlite3
+import requests
+import json
+
+app = Flask(__name__)
+app.secret_key = 'super_secret_key'  # Needed for flash messages
+
+DB_NAME = 'inventory.db'
+
+# Initialize DB
+def init_db():
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                quantity INTEGER NOT NULL,
+                price REAL NOT NULL
+            )
+        ''')
+        conn.commit()
+
+# Get all items
+def get_items():
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.row_factory = sqlite3.Row
+        return conn.execute('SELECT * FROM items ORDER BY name').fetchall()
+
+# Partner API sync URL (CHANGE THIS TO YOUR REAL ENDPOINT)
+PARTNER_API_URL = 'https://example.com/api/stock-sync'  # Placeholder
+
+# HTML Template (embedded for single-file simplicity)
+DASHBOARD_TEMPLATE = '''
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Inventory Dashboard</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 40px; background: #f4f4f4; }
+        h1 { color: #333; }
+        table { width: 100%; border-collapse: collapse; margin: 20px 0; background: white; }
+        th, td { padding: 12px; border: 1px solid #ccc; text-align: left; }
+        th { background: #007bff; color: white; }
+        tr:nth-child(even) { background: #f8f9fa; }
+        .form-container { background: white; padding: 20px; border-radius: 8px; margin-bottom: 20px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+        input, button { padding: 10px; margin: 5px; font-size: 16px; }
+        button { background: #28a745; color: white; border: none; cursor: pointer; }
+        button:hover { background: #218838; }
+        .sync-btn { background: #ffc107; font-size: 18px; padding: 15px; width: 100%; margin-bottom: 20px; }
+        .sync-btn:hover { background: #e0a800; }
+        .alert { padding: 15px; margin: 10px 0; border-radius: 5px; }
+        .success { background: #d4edda; color: #155724; }
+        .danger { background: #f8d7da; color: #721c24; }
+    </style>
+</head>
+<body>
+    <h1>Inventory Management Dashboard</h1>
+    
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+            {% for category, message in messages %}
+                <div class="alert {{ category }}">{{ message }}</div>
+            {% endfor %}
+        {% endif %}
+    {% endwith %}
+    
+    <button class="sync-btn" onclick="syncStock()">🔄 Sync Stock Levels to Partner API</button>
+    
+    <div class="form-container">
+        <h2>Add New Item</h2>
+        <form method="post" action="/add">
+            <input type="text" name="name" placeholder="Item Name" required>
+            <input type="number" name="quantity" placeholder="Quantity" min="0" required>
+            <input type="number" name="price" step="0.01" placeholder="Price" min="0" required>
+            <button type="submit">Add Item</button>
+        </form>
+    </div>
+    
+    <h2>Current Stock</h2>
+    <table>
+        <tr>
+            <th>ID</th>
+            <th>Name</th>
+            <th>Quantity</th>
+            <th>Price</th>
+            <th>Actions</th>
+        </tr>
+        {% for item in items %}
+        <tr>
+            <td>{{ item.id }}</td>
+            <td>{{ item.name }}</td>
+            <td>{{ item.quantity }}</td>
+            <td>${{ "%.2f"|format(item.price) }}</td>
+            <td>
+                <form method="post" action="/update/{{ item.id }}" style="display:inline;">
+                    <input type="number" name="adjust" placeholder="+/- Qty" required>
+                    <button type="submit">Update Qty</button>
+                </form>
+                <form method="post" action="/delete/{{ item.id }}" style="display:inline;">
+                    <button type="submit" style="background:#dc3545;">Delete</button>
+                </form>
+            </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5">No items yet. Add some!</td></tr>
+        {% endfor %}
+    </table>
+    
+    <script>
+        function syncStock() {
+            if (!confirm("Send current stock levels to partner API?")) return;
+            fetch('/sync', { method: 'POST' })
+                .then(res => res.json())
+                .then(data => {
+                    alert(data.message);
+                })
+                .catch(err => alert("Sync failed: " + err));
+        }
+    </script>
+</body>
+</html>
+'''
+
+@app.route('/')
+def index():
+    items = get_items()
+    return render_template_string(DASHBOARD_TEMPLATE, items=items)
+
+@app.route('/add', methods=['POST'])
+def add_item():
+    name = request.form['name'].strip()
+    try:
+        quantity = int(request.form['quantity'])
+        price = float(request.form['price'])
+        if quantity < 0 or price < 0:
+            raise ValueError
+    except:
+        flash('Invalid quantity or price.', 'danger')
+        return redirect(url_for('index'))
+    
+    try:
+        with sqlite3.connect(DB_NAME) as conn:
+            conn.execute('INSERT INTO items (name, quantity, price) VALUES (?, ?, ?)',
+                         (name, quantity, price))
+            conn.commit()
+        flash('Item added successfully!', 'success')
+    except sqlite3.IntegrityError:
+        flash('Item name already exists.', 'danger')
+    return redirect(url_for('index'))
+
+@app.route('/update/<int:item_id>', methods=['POST'])
+def update_item(item_id):
+    try:
+        adjust = int(request.form['adjust'])
+    except:
+        flash('Invalid adjustment.', 'danger')
+        return redirect(url_for('index'))
+    
+    with sqlite3.connect(DB_NAME) as conn:
+        cur = conn.cursor()
+        cur.execute('SELECT quantity FROM items WHERE id = ?', (item_id,))
+        row = cur.fetchone()
+        if row:
+            new_qty = row[0] + adjust
+            if new_qty < 0:
+                flash('Cannot go below zero.', 'danger')
+            else:
+                conn.execute('UPDATE items SET quantity = ? WHERE id = ?', (new_qty, item_id))
+                conn.commit()
+                flash('Quantity updated!', 'success')
+        else:
+            flash('Item not found.', 'danger')
+    return redirect(url_for('index'))
+
+@app.route('/delete/<int:item_id>', methods=['POST'])
+def delete_item(item_id):
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.execute('DELETE FROM items WHERE id = ?', (item_id,))
+        conn.commit()
+    flash('Item deleted.', 'success')
+    return redirect(url_for('index'))
+
+@app.route('/sync', methods=['POST'])
+def sync_stock():
+    items = get_items()
+    stock_data = [{"id": i['id'], "name": i['name'], "quantity": i['quantity'], "price": i['price']} for i in items]
+    
+    try:
+        response = requests.post(
+            PARTNER_API_URL,
+            json=stock_data,
+            headers={'Content-Type': 'application/json'},
+            timeout=10
+        )
+        if response.status_code == 200:
+            return json.dumps({"message": "Sync successful! Partner responded: " + response.text})
+        else:
+            return json.dumps({"message": f"Sync failed (status {response.status_code}): {response.text}"})
+    except Exception as e:
+        return json.dumps({"message": "Sync error: " + str(e)})
+
+if __name__ == '__main__':
+    init_db()
+    app.run(debug=True)
